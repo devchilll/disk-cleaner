@@ -1,4 +1,4 @@
-# diskhog — what is hogging my Mac's disk?
+# disk-cleaner — what's filling up my Mac's disk?
 
 A single Python script (no dependencies, Python 3.9+) that finds the caches and developer data
 macOS lumps into **System Data**, sizes it, and tells you what is safe to delete.
@@ -7,22 +7,22 @@ macOS lumps into **System Data**, sizes it, and tells you what is safe to delete
 ## Install
 
 ```bash
-chmod +x diskhog.py && ln -sf "$PWD/diskhog.py" ~/.local/bin/diskhog
+chmod +x disk-cleaner.py && ln -sf "$PWD/disk-cleaner.py" ~/.local/bin/disk-cleaner
 ```
 
-(or just run `python3 diskhog.py ...`)
+(or just run `python3 disk-cleaner.py ...`)
 
 ## Usage
 
 ```bash
-diskhog                      # everything (several minutes: ~/Library/Application Support is big)
-diskhog xcode                # one category only (seconds)
-diskhog hf models            # several categories
-diskhog caches --min-size 1G # hide rows under 1 GB (they still count in the totals)
-diskhog --json > report.json # machine-readable
-diskhog --clone-aware        # measure every folder clone-aware (slower, exact)
-diskhog xcode --clean        # report, then offer each safe/regenerable item one at a time
-diskhog vm --clean --include-check   # also offer "check manually" items that have a tool command
+disk-cleaner                      # everything (several minutes: ~/Library/Application Support is big)
+disk-cleaner xcode                # one category only (seconds)
+disk-cleaner hf models            # several categories
+disk-cleaner caches --min-size 1G # hide rows under 1 GB (they still count in the totals)
+disk-cleaner --json > report.json # machine-readable
+disk-cleaner --clone-aware        # measure every folder clone-aware (slower, exact)
+disk-cleaner xcode --clean        # report, then offer each safe/regenerable item one at a time
+disk-cleaner vm --clean --include-check   # also offer "check manually" items that have a tool command
 ```
 
 Categories:
@@ -30,7 +30,7 @@ Categories:
 | name     | covers |
 |----------|--------|
 | `hf`     | `~/.cache/huggingface` (respects `HF_HOME`/`HF_HUB_CACHE`): each hub model/dataset, `datasets/`, `xet/`, locks. Hub repos that also exist in `~/models` are flagged **duplicate**. `token` / `stored_tokens` are never listed or deleted. |
-| `models` | each folder in `~/models` (override with `DISKHOG_MODELS_DIR`) with last-used date; > 60 days unused → *check manually* |
+| `models` | each folder in `~/models` (override with `DISK_CLEANER_MODELS_DIR`) with last-used date; > 60 days unused → *check manually* |
 | `xcode`  | simulator devices (named via `xcrun simctl list devices`, clone-aware sizes), simulator runtimes (`xcrun simctl runtime list` – these live in `/System/Library/AssetsV2` and are pure System Data), DerivedData per project, iOS/watchOS/… DeviceSupport per version, CoreSimulator caches, XCTestDevices, Archives, CoreDevice |
 | `caches` | uv, pip, npm/npx, yarn, pnpm, bun, Gradle, Maven, Homebrew, torch, vLLM, Triton, Playwright, CocoaPods, SwiftPM, Cargo, Go, JetBrains, Android SDK/AVDs, `~/Library/Logs`, and every folder in `~/Library/Caches` |
 | `vm`     | colima, lima, Docker Desktop, Ollama, oMLX, LM Studio, UTM, Parallels |

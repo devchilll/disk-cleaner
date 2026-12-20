@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""diskhog - find what macOS lumps into "System Data", size it, say what is safe to delete.
+"""disk-cleaner - find what macOS lumps into "System Data", size it, say what is safe to delete.
 
 Report-only by default. `--clean` offers deletions one item at a time, with confirmation.
 No third-party dependencies; Python 3.9+.
@@ -299,7 +299,7 @@ def hf_hub() -> str:
 
 
 def models_dir() -> str:
-    return os.environ.get("DISKHOG_MODELS_DIR", H("models"))
+    return os.environ.get("DISK_CLEANER_MODELS_DIR", H("models"))
 
 
 def local_model_names() -> Dict[str, str]:
@@ -993,13 +993,13 @@ def do_clean(items: List[Item], verdicts: List[str], min_size: int, color: bool)
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
-        prog="diskhog",
+        prog="disk-cleaner",
         description="Size the caches and developer data macOS counts as 'System Data' and say what is "
                     "safe to delete. Report-only unless --clean.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="categories:\n" + "\n".join(f"  {k:<7} {v}" for k, v in CATEGORIES.items()))
     ap.add_argument("categories", nargs="*", metavar="CATEGORY",
-                    help="only scan these categories (default: all). e.g. `diskhog xcode hf`")
+                    help="only scan these categories (default: all). e.g. `disk-cleaner xcode hf`")
     ap.add_argument("--min-size", type=parse_size, default=parse_size("100M"),
                     help="hide rows smaller than this (still counted in totals). default 100M")
     ap.add_argument("--top", type=int, default=15, help="rows kept from the generic 'other' pass (default 15)")
@@ -1016,7 +1016,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     if sys.platform != "darwin":
-        print("diskhog is for macOS.", file=sys.stderr)
+        print("disk-cleaner is for macOS.", file=sys.stderr)
         return 2
     cats = args.categories or list(CATEGORIES)
     bad = [c for c in cats if c not in CATEGORIES]
