@@ -34,6 +34,7 @@ Categories:
 | `xcode`  | simulator devices (named via `xcrun simctl list devices`, clone-aware sizes), simulator runtimes (`xcrun simctl runtime list` – these live in `/System/Library/AssetsV2` and are pure System Data), DerivedData per project, iOS/watchOS/… DeviceSupport per version, CoreSimulator caches, XCTestDevices, Archives, CoreDevice |
 | `caches` | uv, pip, npm/npx, yarn, pnpm, bun, Gradle, Maven, Homebrew, torch, vLLM, Triton, Playwright, CocoaPods, SwiftPM, Cargo, Go, JetBrains, Android SDK/AVDs, `~/Library/Logs`, and every folder in `~/Library/Caches` |
 | `vm`     | colima, lima, Docker Desktop, Ollama, oMLX, LM Studio, UTM, Parallels |
+| `worktrees` | Claude Code git worktrees (`<repo>/.claude/worktrees/*`) anywhere up to 4 folders below `~` (override with `DISK_CLEANER_WORKTREE_ROOTS=dir1:dir2`). See below. |
 | `system` | APFS local snapshots (`tmutil listlocalsnapshots /`), `~/.Trash`, iOS device backups, per-user temp |
 | `other`  | the `--top N` (default 15) biggest hidden folders in `~`, `~/.cache/*`, `~/Library/Application Support/*`, `~/Library/Containers/*`, `~/Library/Group Containers/*` that no rule above covers, so new offenders show up |
 
@@ -73,15 +74,42 @@ LAST USED is the newest file access/modification time near the top of the folder
   every ≥1 GB hit printed as it's found. Ctrl-C shows what was sized so far. Scan one category
   at a time when you only care about one area.
 
+## Claude Code worktrees
+
+Claude Code makes a git worktree for each parallel session under `<repo>/.claude/worktrees/<name>`
+and never removes it. Each one carries its own `node_modules`, build output and git-ignored files
+(screenshots, renders, data), so a busy repo can collect hundreds of GB. For each worktree the
+tool asks git (read-only, no lock files) and decides:
+
+| state | verdict | offered by `--clean`? |
+|---|---|---|
+| nothing uncommitted, nothing unpushed | safe to delete | yes |
+| committed and pushed, but has ≥ 50 MB of git-ignored files that aren't rebuildable (anything other than `node_modules`, `build`, `dist`, `.venv`, …) | check manually, names the folders | only with `--include-check` |
+| uncommitted changes, unpushed commits, no remote, or locked | check manually | never |
+| used in the last 24 hours (a session may still be running) | check manually | never |
+
+Removal runs `git -C <repo> worktree remove <path>` (no `--force`, so git itself refuses if the
+worktree isn't clean), after checking the worktree again right before. **The branch is always
+kept**, so the code stays in git; only the folder and its ignored files go.
+
+```bash
+disk-cleaner worktrees                           # report
+disk-cleaner worktrees --clean                   # remove the safe ones; answer `a` to do them all
+disk-cleaner worktrees --clean --include-check   # also offer the ones with ignored files
+```
+
 ## `--clean`
 
 After the report it walks the safe + regenerable items (≥ `--min-size`), biggest first, and for each
-prints the size, the reason and **exactly what will run**, then asks `[y/N/q]`. Default is no.
+prints the size, the reason and **exactly what will run**, then asks `[y/N/a/q]`. Default is no.
+`a` means "this and every remaining item with the same category and verdict", after one more
+confirmation that shows how many items and how much space.
 It prefers the tool's own command when there is one:
 
 | item | command |
 |---|---|
 | HF hub repo | `hf cache rm model/<org>/<name> --yes` |
+| Claude worktree | `git -C <repo> worktree remove <path>` |
 | simulator device | `xcrun simctl delete <udid>` |
 | simulator runtime | `xcrun simctl runtime delete <id>` (offered with `--include-check`) |
 | uv / pip / npm / yarn / pnpm / go | `uv cache clean`, `pip cache purge`, `npm cache clean --force`, … |

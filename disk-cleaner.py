@@ -40,6 +40,7 @@ CATEGORIES = {
     "caches": "Package / tool caches and ~/Library/Caches",
     "vm": "VMs and local-model runtimes (colima, lima, docker, ollama, omlx)",
     "system": "APFS local snapshots, Trash, temp, iOS backups",
+    "worktrees": "Claude Code git worktrees (<repo>/.claude/worktrees/*) left behind by parallel sessions",
     "other": "Generic pass: biggest hidden folders in ~ and ~/Library not covered above",
 }
 # Never offered for deletion, whatever else happens.
@@ -729,9 +730,179 @@ def collect_other(known: List[str], top: int) -> List[Item]:
     return out  # trimmed to --top after sizing
 
 
+# --------------------------------------------------------------------------- worktrees
+# Claude Code creates a git worktree per parallel session under <repo>/.claude/worktrees/<name>.
+# They are never removed automatically and each carries its own node_modules, build output and
+# ignored files, so they pile up. A worktree is offered for removal only when git says it has
+# nothing uncommitted and nothing unpushed; its branch is always kept.
+
+WORKTREE_DIR = os.path.join(".claude", "worktrees")
+# Ignored folders that rebuild on their own; anything else ignored is reported as data you'd lose.
+REGEN_IGNORED = {"node_modules", ".build", "build", "dist", "out", ".next", ".turbo", ".cache",
+                 ".vitest-cache", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
+                 ".ruff_cache", "DerivedData", "Pods", ".gradle", "target", ".expo", ".parcel-cache",
+                 "coverage", ".svelte-kit", ".nuxt", ".swiftpm", ".dart_tool"}
+SKIP_WALK = {"Library", "node_modules", "models", "Applications", "Pictures", "Music", "Movies"}
+RECENT_SECONDS = DAY
+
+
+def worktree_roots() -> List[str]:
+    env = os.environ.get("DISK_CLEANER_WORKTREE_ROOTS")
+    if env:
+        return [os.path.expanduser(r) for r in env.split(":") if r]
+    return [HOME]
+
+
+def find_worktree_parents(max_depth: int = 4) -> List[str]:
+    """Folders named <repo>/.claude/worktrees, searched up to max_depth below each root."""
+    found, seen = [], set()
+
+    def walk(d: str, depth: int):
+        wt = os.path.join(d, WORKTREE_DIR)
+        if isdir(wt) and wt not in seen:
+            seen.add(wt)
+            found.append(wt)
+        if depth >= max_depth:
+            return
+        try:
+            ents = list(os.scandir(d))
+        except OSError:
+            return
+        for e in ents:
+            n = e.name
+            if n.startswith(".") or n in SKIP_WALK:
+                continue
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    walk(e.path, depth + 1)
+            except OSError:
+                pass
+
+    for r in worktree_roots():
+        if isdir(r):
+            walk(r, 0)
+    return found
+
+
+def git(wt: str, *args: str, timeout: int = 120) -> Tuple[int, str]:
+    rc, out, _ = run(["git", "-C", wt, *args], timeout=timeout)
+    return rc, out
+
+
+def worktree_state(wt: str) -> dict:
+    """Everything needed to decide about one worktree. Read-only (no index refresh / lock files)."""
+    os.environ["GIT_OPTIONAL_LOCKS"] = "0"
+    st: dict = {"ok": False}
+    if not os.path.exists(os.path.join(wt, ".git")):
+        st["error"] = "not a git worktree (no .git)"
+        return st
+    rc, common = git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    rc2, gitdir = git(wt, "rev-parse", "--path-format=absolute", "--git-dir")
+    if rc or rc2:
+        st["error"] = "git can't read it (broken worktree link?)"
+        return st
+    common, gitdir = common.strip(), gitdir.strip()
+    st["main"] = os.path.dirname(common) if os.path.basename(common) == ".git" else common
+    st["locked"] = os.path.exists(os.path.join(gitdir, "locked"))
+    rc, branch = git(wt, "branch", "--show-current")
+    st["branch"] = branch.strip() or "(detached)"
+    rc, status = git(wt, "status", "--porcelain", "--untracked-files=normal")
+    if rc:
+        st["error"] = "git status failed"
+        return st
+    st["dirty"] = sum(1 for l in status.splitlines() if l.strip())
+    rc, remotes = git(wt, "remote")
+    if not remotes.strip():
+        st["unpushed"] = -1          # no remote at all: nothing is backed up
+    else:
+        rc, n = git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes")
+        st["unpushed"] = int(n.strip()) if rc == 0 and n.strip().isdigit() else -1
+    # ignored files that would be lost (regenerable folders like node_modules don't count)
+    rc, ign = git(wt, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+    lost, sample = 0, []
+    for rel in [x for x in ign.split("\0") if x]:
+        rel = rel.rstrip("/")
+        if any(part in REGEN_IGNORED for part in rel.split("/")):
+            continue
+        p = os.path.join(wt, rel)
+        n = (du_size(p)[0] or 0) if isdir(p) else (os.lstat(p).st_size if os.path.lexists(p) else 0)
+        lost += n
+        if n >= 50 << 20:
+            sample.append((n, rel))
+    st["ignored_lost"] = lost
+    st["ignored_sample"] = [r for _, r in sorted(sample, reverse=True)[:3]]
+    # most recent activity: index / HEAD of this worktree
+    times = [os.path.getmtime(os.path.join(gitdir, f)) for f in ("index", "HEAD", "logs/HEAD")
+             if os.path.exists(os.path.join(gitdir, f))]
+    st["active"] = max(times) if times else None
+    st["ok"] = True
+    return st
+
+
+def worktree_verdict(st: dict) -> Tuple[str, str, bool, str]:
+    """(verdict, reason, can_clean, hint)"""
+    if not st.get("ok"):
+        return CHECK, st.get("error", "unreadable"), False, "inspect it by hand"
+    br = st["branch"]
+    if st["locked"]:
+        return CHECK, f"locked worktree ({br})", False, "git worktree unlock <path> first"
+    if st["dirty"]:
+        return CHECK, f"{st['dirty']} uncommitted change(s) on {br}", False, "commit or discard first"
+    if st["unpushed"] == -1:
+        return CHECK, f"{br}: no remote, commits exist only here", False, "push the branch first"
+    if st["unpushed"]:
+        return CHECK, f"{st['unpushed']} unpushed commit(s) on {br}", False, "push the branch first"
+    if st["active"] and NOW - st["active"] < RECENT_SECONDS:
+        return (CHECK, f"{br}: used in the last 24h - a session may still be running", False,
+                "wait until that session is done")
+    if st["ignored_lost"] >= 50 << 20:
+        what = ", ".join(st["ignored_sample"]) or "ignored files"
+        return (CHECK, f"{br} is committed+pushed, but {human(st['ignored_lost'])} of git-ignored "
+                       f"files would be lost ({what})", True, "")
+    return SAFE, f"{br}: nothing uncommitted or unpushed; branch is kept", True, ""
+
+
+def collect_worktrees(jobs: int = 4) -> List[Item]:
+    paths = [p for parent in find_worktree_parents() for p in listdir(parent) if isdir(p)]
+    items: List[Item] = []
+
+    def one(p: str) -> Item:
+        st = worktree_state(p)
+        verdict, reason, can, hint = worktree_verdict(st)
+        repo = os.path.basename(st.get("main", "")) or os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(p))))
+        it = mk(p, "worktrees", verdict, reason, kind="worktree", can_clean=can, hint=hint,
+                label=f"[worktree] {repo}/{os.path.basename(p)}")
+        it.last_used = st.get("active")
+        if can and st.get("main"):
+            it.clean_cmd = ["git", "-C", st["main"], "worktree", "remove", p]
+        return it
+
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
+        for it in ex.map(one, paths):
+            items.append(it)
+    return items
+
+
+def recheck_worktree(path: str) -> Optional[str]:
+    """Re-verify right before removal; returns a reason to skip, or None."""
+    st = worktree_state(path)
+    if not st.get("ok"):
+        return st.get("error", "unreadable")
+    if st["locked"]:
+        return "locked"
+    if st["dirty"]:
+        return f"now has {st['dirty']} uncommitted change(s)"
+    if st["unpushed"]:
+        return "now has unpushed commits" if st["unpushed"] > 0 else "no remote"
+    if st["active"] and NOW - st["active"] < RECENT_SECONDS and time.time() - st["active"] < RECENT_SECONDS:
+        return "used in the last 24h"
+    return None
+
+
 COLLECTORS = {
     "hf": collect_hf, "models": collect_models, "xcode": collect_xcode,
     "caches": collect_caches, "vm": collect_vm, "system": collect_system,
+    "worktrees": collect_worktrees,
 }
 
 # Extra paths we know about even when their category is not being scanned (for "other").
@@ -950,9 +1121,11 @@ def do_clean(items: List[Item], verdicts: List[str], min_size: int, color: bool)
     if not cands:
         print("\nNothing to clean with the current filters.")
         return
-    print(f"\n--clean: {len(cands)} candidates. For each: y = do it, n = skip (default), q = stop.\n")
+    print(f"\n--clean: {len(cands)} candidates. For each: y = do it, n = skip (default), "
+          "a = this and every remaining item with the same category and verdict, q = stop.\n")
     start_free = free_bytes()
-    for it in cands:
+    bulk: set = set()
+    for idx, it in enumerate(cands):
         print(f"{fmt_size(it):>9}  [{VERDICT_LABEL[it.verdict]}]  {it.short}")
         print(f"           {it.reason}")
         if not it.clean_cmd:
@@ -961,15 +1134,37 @@ def do_clean(items: List[Item], verdicts: List[str], min_size: int, color: bool)
                 print(f"           skipped: {why}\n")
                 continue
         print(f"           will {describe_action(it)}")
-        try:
-            ans = input("           proceed? [y/N/q] ").strip().lower()
-        except EOFError:
-            ans = "q"
+        if (it.category, it.verdict) in bulk:
+            ans = "y"
+        else:
+            try:
+                ans = input("           proceed? [y/N/a/q] ").strip().lower()
+            except EOFError:
+                ans = "q"
+            if ans == "a":
+                rest = [c for c in cands[idx:] if (c.category, c.verdict) == (it.category, it.verdict)]
+                tot = sum(c.size or 0 for c in rest)
+                try:
+                    ok_all = input(f"           delete all {len(rest)} remaining '{it.category}' items marked "
+                                   f"'{VERDICT_LABEL[it.verdict]}' "
+                                   f"({human(tot)})? [y/N] ").strip().lower() == "y"
+                except EOFError:
+                    ok_all = False
+                if ok_all:
+                    bulk.add((it.category, it.verdict))
+                    ans = "y"
+                else:
+                    ans = "n"
         if ans == "q":
             break
         if ans != "y":
             print()
             continue
+        if it.kind == "worktree":
+            why = recheck_worktree(it.path)
+            if why:
+                print(f"           skipped: {why}\n")
+                continue
         before = free_bytes()
         if it.clean_cmd:
             r = subprocess.run(it.clean_cmd)
@@ -1037,7 +1232,7 @@ def main(argv=None) -> int:
             if tty:
                 sys.stderr.write(f"\r\033[Klisting {c}...")
                 sys.stderr.flush()
-            got = COLLECTORS[c]()
+            got = COLLECTORS[c](args.jobs) if c == "worktrees" else COLLECTORS[c]()
             items.extend(got)
             known.extend(i.path for i in got)
     other: List[Item] = []
