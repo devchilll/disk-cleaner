@@ -1192,7 +1192,7 @@ def main(argv=None) -> int:
         description="Size the caches and developer data macOS counts as 'System Data' and say what is "
                     "safe to delete. Report-only unless --clean.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="categories:\n" + "\n".join(f"  {k:<7} {v}" for k, v in CATEGORIES.items()))
+        epilog="categories:\n" + "\n".join(f"  {k:<9} {v}" for k, v in CATEGORIES.items()))
     ap.add_argument("categories", nargs="*", metavar="CATEGORY",
                     help="only scan these categories (default: all). e.g. `disk-cleaner xcode hf`")
     ap.add_argument("--min-size", type=parse_size, default=parse_size("100M"),
