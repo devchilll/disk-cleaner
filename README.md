@@ -1,0 +1,97 @@
+# diskhog — what is hogging my Mac's disk?
+
+A single Python script (no dependencies, Python 3.9+) that finds the caches and developer data
+macOS lumps into **System Data**, sizes it, and tells you what is safe to delete.
+**Report-only by default.** It deletes nothing unless you pass `--clean` and say `y` for each item.
+
+## Install
+
+```bash
+chmod +x diskhog.py && ln -sf "$PWD/diskhog.py" ~/.local/bin/diskhog
+```
+
+(or just run `python3 diskhog.py ...`)
+
+## Usage
+
+```bash
+diskhog                      # everything (several minutes: ~/Library/Application Support is big)
+diskhog xcode                # one category only (seconds)
+diskhog hf models            # several categories
+diskhog caches --min-size 1G # hide rows under 1 GB (they still count in the totals)
+diskhog --json > report.json # machine-readable
+diskhog --clone-aware        # measure every folder clone-aware (slower, exact)
+diskhog xcode --clean        # report, then offer each safe/regenerable item one at a time
+diskhog vm --clean --include-check   # also offer "check manually" items that have a tool command
+```
+
+Categories:
+
+| name     | covers |
+|----------|--------|
+| `hf`     | `~/.cache/huggingface` (respects `HF_HOME`/`HF_HUB_CACHE`): each hub model/dataset, `datasets/`, `xet/`, locks. Hub repos that also exist in `~/models` are flagged **duplicate**. `token` / `stored_tokens` are never listed or deleted. |
+| `models` | each folder in `~/models` (override with `DISKHOG_MODELS_DIR`) with last-used date; > 60 days unused → *check manually* |
+| `xcode`  | simulator devices (named via `xcrun simctl list devices`, clone-aware sizes), simulator runtimes (`xcrun simctl runtime list` – these live in `/System/Library/AssetsV2` and are pure System Data), DerivedData per project, iOS/watchOS/… DeviceSupport per version, CoreSimulator caches, XCTestDevices, Archives, CoreDevice |
+| `caches` | uv, pip, npm/npx, yarn, pnpm, bun, Gradle, Maven, Homebrew, torch, vLLM, Triton, Playwright, CocoaPods, SwiftPM, Cargo, Go, JetBrains, Android SDK/AVDs, `~/Library/Logs`, and every folder in `~/Library/Caches` |
+| `vm`     | colima, lima, Docker Desktop, Ollama, oMLX, LM Studio, UTM, Parallels |
+| `system` | APFS local snapshots (`tmutil listlocalsnapshots /`), `~/.Trash`, iOS device backups, per-user temp |
+| `other`  | the `--top N` (default 15) biggest hidden folders in `~`, `~/.cache/*`, `~/Library/Application Support/*`, `~/Library/Containers/*`, `~/Library/Group Containers/*` that no rule above covers, so new offenders show up |
+
+## Reading the report
+
+Columns: **SIZE**, **LAST USED**, **CATEGORY**, **VERDICT**, **PATH – reason**, sorted by size,
+followed by totals per verdict and **reclaimable = safe + regenerable**.
+
+| verdict | meaning |
+|---|---|
+| safe to delete | cache or duplicate; regenerates quickly or is not needed |
+| regenerable, slow | comes back on its own, but costs a big download/rebuild (simulators, DeviceSupport, Gradle…) |
+| check manually | might be your data (models, VMs, Android AVDs, unknown folders) – look before deleting |
+| keep | needed (current simulator runtime, Xcode Archives, recently used models) |
+
+Size markers:
+
+- `~2.1G` – **clone-aware**: the sum of APFS *private* bytes (`getattrlist` `ATTR_CMNEXT_PRIVATESIZE`),
+  i.e. what deleting it actually frees. Simulator devices are APFS clones of their runtime, so plain
+  `du` over-counts them (on one Mac, 179 GB of devices freed only ~58 GB). The `du` figure is shown
+  next to it for comparison.
+- `<=14.8G` – upper bound: may contain clones shared elsewhere (e.g. the uv cache is cloned into
+  your venvs). Run with `--clone-aware` for the exact number.
+- `>=1.6G` – some files were unreadable; real size is larger.
+- `?` – size unknown (APFS snapshots don't report a size; Trash needs Full Disk Access).
+
+LAST USED is the newest file access/modification time near the top of the folder – a hint, not exact.
+
+## Things it handles on purpose
+
+- **Never crosses into other mounts** (`du -x`). `~/Library/Developer/CoreDevice/DeviceFS` is a
+  virtual FSKit mount that mirrors booted simulators; walking into it reported ~50 GB of phantom space.
+- **`~/.Trash`** can't be listed without Full Disk Access – reported as `?` with how to grant it
+  (System Settings ▸ Privacy & Security ▸ Full Disk Access ▸ add Terminal/iTerm). TCC-protected
+  folders under `~/Library/Caches` are listed in a footnote instead of as rows.
+- **Slow trees**: sizes run in parallel (`-j`, default 4) with a live progress line on stderr and
+  every ≥1 GB hit printed as it's found. Ctrl-C shows what was sized so far. Scan one category
+  at a time when you only care about one area.
+
+## `--clean`
+
+After the report it walks the safe + regenerable items (≥ `--min-size`), biggest first, and for each
+prints the size, the reason and **exactly what will run**, then asks `[y/N/q]`. Default is no.
+It prefers the tool's own command when there is one:
+
+| item | command |
+|---|---|
+| HF hub repo | `hf cache rm model/<org>/<name> --yes` |
+| simulator device | `xcrun simctl delete <udid>` |
+| simulator runtime | `xcrun simctl runtime delete <id>` (offered with `--include-check`) |
+| uv / pip / npm / yarn / pnpm / go | `uv cache clean`, `pip cache purge`, `npm cache clean --force`, … |
+| Homebrew | `brew cleanup --prune=all -s` |
+| APFS snapshot | `tmutil deletelocalsnapshots <date>` |
+| Trash | Finder "Empty Trash" via `osascript` |
+| everything else | removes that folder (refuses `~`, `~/Library`, `~/.cache`, `~/models`, the HF home and anything containing an HF token) |
+
+It prints the change in free disk space after each step, so you can see the real effect.
+"check manually" items are only offered with `--include-check`, and only if a cleanup command
+exists; "keep" items are never offered.
+
+Tip: to clear all unavailable simulators at once, run `xcrun simctl delete unavailable`.
