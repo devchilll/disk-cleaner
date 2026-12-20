@@ -95,3 +95,7 @@ It prints the change in free disk space after each step, so you can see the real
 exists; "keep" items are never offered.
 
 Tip: to clear all unavailable simulators at once, run `xcrun simctl delete unavailable`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
